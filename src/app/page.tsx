@@ -1,6 +1,11 @@
 import { Suspense } from 'react';
 import { Metadata } from 'next';
-import { getCategories, getTools, getSystemConfig } from '@/lib/api';
+import {
+  getCategoriesSync,
+  getInitialToolsPage,
+  getSnapshotMeta,
+  getSystemConfigSync,
+} from '@/lib/static-data';
 import { HomeClient } from '@/components/HomeClient';
 
 export const metadata: Metadata = {
@@ -28,16 +33,11 @@ export const metadata: Metadata = {
   },
 };
 
-// EdgeOne / Next.js ISR: Revalidate every 60 seconds
-export const revalidate = 60;
-
-export default async function HomePage() {
-  // Fetch categories (with counts), page 1 tools (max 100), and system configs
-  const [categories, toolsResult, systemConfig] = await Promise.all([
-    getCategories(),
-    getTools({ page: 1, pageSize: 100 }),
-    getSystemConfig(),
-  ]);
+export default function HomePage() {
+  const categories = getCategoriesSync();
+  const toolsResult = getInitialToolsPage(100);
+  const systemConfig = getSystemConfigSync();
+  const meta = getSnapshotMeta();
 
   return (
     <Suspense fallback={null}>
@@ -46,6 +46,7 @@ export default async function HomePage() {
         initialTools={toolsResult.items}
         initialPagination={toolsResult.pagination}
         systemConfig={systemConfig}
+        dataVersion={meta.version}
       />
     </Suspense>
   );

@@ -29,6 +29,7 @@ interface ToolDetailClientProps {
   systemConfig?: SystemConfig;
   allTools: Tool[];
   relatedTools: Tool[];
+  dataVersion?: string;
 }
 
 export function ToolDetailClient({
@@ -37,6 +38,7 @@ export function ToolDetailClient({
   systemConfig,
   allTools,
   relatedTools,
+  dataVersion,
 }: ToolDetailClientProps) {
   const [searchModalOpen, setSearchModalOpen] = useState(false);
 
@@ -306,6 +308,7 @@ export function ToolDetailClient({
         onOpen={() => setSearchModalOpen(true)}
         tools={allTools}
         categoryMap={categoryMap}
+        dataVersion={dataVersion}
       />
 
       {/* Footer */}

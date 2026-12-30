@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Category, CategoryTabItem, Pagination, SystemConfig, Tool } from '@/types';
 import { CATEGORY_ICON_MAP } from '@/lib/api';
+import { getCachedToolsIndex, loadToolsIndex, queryToolsIndex } from '@/lib/tools-index';
 import { Navbar } from '@/components/Navbar';
 import { Hero } from '@/components/Hero';
 import { ToolCard } from '@/components/ToolCard';
@@ -24,6 +25,7 @@ interface HomeClientProps {
   initialTools: Tool[];
   initialPagination?: Pagination;
   systemConfig?: SystemConfig;
+  dataVersion?: string;
 }
 
 export function HomeClient({
@@ -31,6 +33,7 @@ export function HomeClient({
   initialTools,
   initialPagination,
   systemConfig,
+  dataVersion,
 }: HomeClientProps) {
   const searchParams = useSearchParams();
   const catParam = searchParams.get('cat');
@@ -44,26 +47,63 @@ export function HomeClient({
   const [debouncedFilter, setDebouncedFilter] = useState<string>('');
   const [sortBy, setSortBy] = useState<'default' | 'name' | 'newest'>('default');
 
-  // Tools & Pagination State
-  const [tools, setTools] = useState<Tool[]>(initialTools);
-  const [pagination, setPagination] = useState<Pagination>(() => {
-    if (initialPagination) return initialPagination;
-    return {
-      page: 1,
-      page_size: 100,
-      total: initialTools.length,
-      total_pages: Math.max(1, Math.ceil(initialTools.length / 100)),
-    };
-  });
+  // Full lightweight tools index loaded once from /data/tools-index.json
+  const [allTools, setAllTools] = useState<Tool[] | null>(() => getCachedToolsIndex(dataVersion));
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const isInitialMount = useRef<boolean>(true);
 
-  // Debounce quick filter input to avoid excessive requests
+  // Map category_id to Category name
+  const categoryMap = useMemo(() => {
+    const map: Record<number, string> = {};
+    categories.forEach((cat) => {
+      map[cat.id] = cat.data?.name || `分类 ${cat.id}`;
+    });
+    return map;
+  }, [categories]);
+
+  // Ensure full index is loaded (deduplicated singleton)
+  const ensureToolsLoaded = useCallback(async () => {
+    if (allTools) return allTools;
+    const cached = getCachedToolsIndex(dataVersion);
+    if (cached) {
+      setAllTools(cached);
+      return cached;
+    }
+    setIsLoading(true);
+    try {
+      const loaded = await loadToolsIndex(dataVersion);
+      setAllTools(loaded);
+      return loaded;
+    } catch (err) {
+      console.error('Failed to load static tools index:', err);
+      return null;
+    } finally {
+      setIsLoading(false);
+    }
+  }, [allTools, dataVersion]);
+
+  // Prefetch the full lightweight tools index in the background on mount
+  useEffect(() => {
+    if (allTools) return;
+    let cancelled = false;
+    loadToolsIndex(dataVersion)
+      .then((loaded) => {
+        if (!cancelled) setAllTools(loaded);
+      })
+      .catch(() => {
+        // Fallback to initialTools if index fetch fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [allTools, dataVersion]);
+
+  // Debounce quick filter input for smooth typing
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedFilter(quickFilter);
-    }, 300);
+      setCurrentPage(1);
+    }, 150);
     return () => clearTimeout(timer);
   }, [quickFilter]);
 
@@ -84,43 +124,44 @@ export function HomeClient({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, []);
 
-  // Fetch tools with server-side pagination & filter
-  const fetchToolsData = useCallback(
-    async (slug: string, page: number, search: string, sort: string) => {
-      setIsLoading(true);
-      try {
-        const params = new URLSearchParams({
-          page: String(page),
-          page_size: '100',
-        });
-        if (slug !== 'all') {
-          params.set('category_slug', slug);
-        }
-        if (search.trim()) {
-          params.set('search', search.trim());
-        }
-        if (sort !== 'default') {
-          params.set('sort_by', sort);
-        }
+  // Compute filtered, sorted, paginated tools purely in the browser
+  const queryResult = useMemo(() => {
+    const isDefaultView =
+      selectedSlug === 'all' && !debouncedFilter.trim() && sortBy === 'default' && currentPage === 1;
+    if (!allTools && isDefaultView) {
+      return {
+        items: initialTools,
+        pagination: initialPagination || {
+          page: 1,
+          page_size: 100,
+          total: initialTools.length,
+          total_pages: Math.max(1, Math.ceil(initialTools.length / 100)),
+        },
+      };
+    }
 
-        const res = await fetch(`/api/tools?${params.toString()}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.items) {
-            setTools(data.items);
-            if (data.pagination) {
-              setPagination(data.pagination);
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Failed to load tools:', err);
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    []
-  );
+    const source = allTools || initialTools;
+    return queryToolsIndex(source, categories, categoryMap, {
+      slug: selectedSlug,
+      search: debouncedFilter,
+      sortBy,
+      page: currentPage,
+      pageSize: 100,
+    });
+  }, [
+    allTools,
+    initialTools,
+    initialPagination,
+    categories,
+    categoryMap,
+    selectedSlug,
+    debouncedFilter,
+    sortBy,
+    currentPage,
+  ]);
+
+  const tools = queryResult.items;
+  const pagination = queryResult.pagination;
 
   // Smooth scroll to tools section on page change
   const scrollToToolsSection = () => {
@@ -132,25 +173,11 @@ export function HomeClient({
     }
   };
 
-  // Trigger fetch when category, debounced search, or sort changes
-  useEffect(() => {
-    if (isInitialMount.current) {
-      isInitialMount.current = false;
-      // Skip initial fetch if using default 'all' view with initial tools
-      if (selectedSlug === 'all' && !debouncedFilter && sortBy === 'default') {
-        return;
-      }
-    }
-
-    setCurrentPage(1);
-    fetchToolsData(selectedSlug, 1, debouncedFilter, sortBy);
-  }, [selectedSlug, debouncedFilter, sortBy, fetchToolsData]);
-
   // Handle Page navigation
   const handleGoToPage = (newPage: number) => {
     if (newPage < 1 || newPage > pagination.total_pages || newPage === currentPage) return;
     setCurrentPage(newPage);
-    fetchToolsData(selectedSlug, newPage, debouncedFilter, sortBy);
+    void ensureToolsLoaded();
     scrollToToolsSection();
   };
 
@@ -169,16 +196,10 @@ export function HomeClient({
   const handleSelectCategory = (slug: string) => {
     setCustomSlug(slug);
     setQuickFilter('');
+    setDebouncedFilter('');
+    setCurrentPage(1);
+    void ensureToolsLoaded();
   };
-
-  // Map category_id to Category name
-  const categoryMap = useMemo(() => {
-    const map: Record<number, string> = {};
-    categories.forEach((cat) => {
-      map[cat.id] = cat.data?.name || `分类 ${cat.id}`;
-    });
-    return map;
-  }, [categories]);
 
   // Extract counts per category directly from extension API response
   const categoryCounts = useMemo(() => {
@@ -332,7 +353,10 @@ export function HomeClient({
               <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400 ml-1.5 mr-0.5 hidden sm:inline" />
               <button
                 type="button"
-                onClick={() => setSortBy('default')}
+                onClick={() => {
+                  setSortBy('default');
+                  setCurrentPage(1);
+                }}
                 className={`flex-1 sm:flex-initial rounded-lg px-3 py-1.5 text-xs transition-all cursor-pointer text-center ${
                   sortBy === 'default'
                     ? 'bg-indigo-600 text-white font-medium shadow-xs'
@@ -343,7 +367,11 @@ export function HomeClient({
               </button>
               <button
                 type="button"
-                onClick={() => setSortBy('newest')}
+                onClick={() => {
+                  setSortBy('newest');
+                  setCurrentPage(1);
+                  void ensureToolsLoaded();
+                }}
                 className={`flex-1 sm:flex-initial rounded-lg px-3 py-1.5 text-xs transition-all cursor-pointer text-center ${
                   sortBy === 'newest'
                     ? 'bg-indigo-600 text-white font-medium shadow-xs'
@@ -354,7 +382,11 @@ export function HomeClient({
               </button>
               <button
                 type="button"
-                onClick={() => setSortBy('name')}
+                onClick={() => {
+                  setSortBy('name');
+                  setCurrentPage(1);
+                  void ensureToolsLoaded();
+                }}
                 className={`flex-1 sm:flex-initial rounded-lg px-3 py-1.5 text-xs transition-all cursor-pointer text-center ${
                   sortBy === 'name'
                     ? 'bg-indigo-600 text-white font-medium shadow-xs'
@@ -492,8 +524,9 @@ export function HomeClient({
         isOpen={searchModalOpen}
         onClose={() => setSearchModalOpen(false)}
         onOpen={() => setSearchModalOpen(true)}
-        tools={tools}
+        tools={allTools || tools}
         categoryMap={categoryMap}
+        dataVersion={dataVersion}
       />
 
       {/* Footer (with compliance filing info) */}

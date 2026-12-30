@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, X, ArrowRight, CornerDownLeft } from 'lucide-react';
 import { Tool } from '@/types';
+import { getCachedToolsIndex, loadToolsIndex } from '@/lib/tools-index';
 
 interface SearchModalProps {
   isOpen: boolean;
@@ -11,53 +12,53 @@ interface SearchModalProps {
   onOpen?: () => void;
   tools: Tool[];
   categoryMap: Record<number, string>;
+  dataVersion?: string;
 }
 
-export function SearchModal({ isOpen, onClose, onOpen, tools, categoryMap }: SearchModalProps) {
+export function SearchModal({
+  isOpen,
+  onClose,
+  onOpen,
+  tools,
+  categoryMap,
+  dataVersion,
+}: SearchModalProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [remoteResults, setRemoteResults] = useState<Tool[]>([]);
+  const [loadedTools, setLoadedTools] = useState<Tool[] | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
 
-  // Focus input when opened
+  // Focus input when opened and ensure the full static tools index is loaded
   useEffect(() => {
-    if (isOpen) {
-      const timer = setTimeout(() => inputRef.current?.focus(), 50);
-      return () => clearTimeout(timer);
+    if (!isOpen) return;
+
+    const timer = setTimeout(() => inputRef.current?.focus(), 50);
+
+    let cancelled = false;
+    if (!getCachedToolsIndex(dataVersion)) {
+      loadToolsIndex(dataVersion)
+        .then((all) => {
+          if (!cancelled && all.length > 0) {
+            setLoadedTools(all);
+          }
+        })
+        .catch(() => {
+          // Keep current tools slice as fallback
+        });
     }
-  }, [isOpen]);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, dataVersion]);
 
   const handleClose = React.useCallback(() => {
     setQuery('');
-    setRemoteResults([]);
     setSelectedIndex(0);
     onClose();
   }, [onClose]);
-
-  // Debounced server search across the full database
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (!isOpen || !trimmed) {
-      return;
-    }
-
-    const timer = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/tools?search=${encodeURIComponent(trimmed)}&page_size=15`);
-        if (res.ok) {
-          const json = await res.json();
-          if (json?.items && Array.isArray(json.items)) {
-            setRemoteResults(json.items);
-          }
-        }
-      } catch {
-        // Fallback to local
-      }
-    }, 200);
-
-    return () => clearTimeout(timer);
-  }, [query, isOpen]);
 
   // Global Esc & keyboard shortcut listener (Mac Command+K & Windows/Linux Ctrl+K)
   useEffect(() => {
@@ -83,23 +84,23 @@ export function SearchModal({ isOpen, onClose, onOpen, tools, categoryMap }: Sea
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, handleClose, onOpen]);
 
-  // Filter tools: merge local immediate matches with full database remote results
+  // Instant in-memory search across the full static tools index (zero runtime API calls)
   const filteredTools = useMemo(() => {
-    if (!query.trim()) return tools.slice(0, 8);
+    const cached = getCachedToolsIndex(dataVersion);
+    const source = cached || loadedTools || tools;
+    const base = source.length >= tools.length ? source : tools;
+    if (!query.trim()) return base.slice(0, 8);
     const q = query.toLowerCase().trim();
-    const local = tools.filter((t) => {
-      const title = (t.data?.title || '').toLowerCase();
-      const desc = (t.data?.description || '').toLowerCase();
-      const badge = (t.data?.badge || '').toLowerCase();
-      const catName = (categoryMap[t.data?.category_id] || '').toLowerCase();
-      return title.includes(q) || desc.includes(q) || badge.includes(q) || catName.includes(q);
-    });
-
-    const map = new Map<number, Tool>();
-    local.forEach((t) => map.set(t.id, t));
-    remoteResults.forEach((t) => map.set(t.id, t));
-    return Array.from(map.values()).slice(0, 15);
-  }, [query, tools, categoryMap, remoteResults]);
+    return base
+      .filter((t) => {
+        const title = (t.data?.title || '').toLowerCase();
+        const desc = (t.data?.description || '').toLowerCase();
+        const badge = (t.data?.badge || '').toLowerCase();
+        const catName = (categoryMap[t.data?.category_id] || '').toLowerCase();
+        return title.includes(q) || desc.includes(q) || badge.includes(q) || catName.includes(q);
+      })
+      .slice(0, 15);
+  }, [query, loadedTools, dataVersion, tools, categoryMap]);
 
   // Handle arrow key navigation & Enter
   const handleKeyDown = (e: React.KeyboardEvent) => {

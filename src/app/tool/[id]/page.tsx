@@ -1,18 +1,31 @@
 import React from 'react';
 import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { getToolById, getCategories, getRelatedTools, getSystemConfig } from '@/lib/api';
+import {
+  getAllToolsSync,
+  getCategoriesSync,
+  getRelatedToolsSync,
+  getSnapshotMeta,
+  getSystemConfigSync,
+  getToolByIdSync,
+} from '@/lib/static-data';
 import { ToolDetailClient } from '@/components/ToolDetailClient';
 
 interface ToolPageProps {
   params: Promise<{ id: string }>;
 }
 
-export const revalidate = 60;
+export const dynamicParams = false;
+
+export function generateStaticParams() {
+  return getAllToolsSync().map((tool) => ({
+    id: String(tool.id),
+  }));
+}
 
 export async function generateMetadata({ params }: ToolPageProps): Promise<Metadata> {
   const { id } = await params;
-  const tool = await getToolById(id);
+  const tool = getToolByIdSync(id);
 
   if (!tool || !tool.data) {
     return {
@@ -36,18 +49,16 @@ export async function generateMetadata({ params }: ToolPageProps): Promise<Metad
 
 export default async function ToolDetailPage({ params }: ToolPageProps) {
   const { id } = await params;
-  const [tool, categories, systemConfig] = await Promise.all([
-    getToolById(id),
-    getCategories(),
-    getSystemConfig(),
-  ]);
+  const tool = getToolByIdSync(id);
 
   if (!tool || !tool.data) {
     notFound();
   }
 
-  // Fetch only the lightweight related tools for this category (4 items)
-  const relatedTools = await getRelatedTools(tool.data.category_id, tool.id, 4);
+  const categories = getCategoriesSync();
+  const systemConfig = getSystemConfigSync();
+  const relatedTools = getRelatedToolsSync(tool.data.category_id, tool.id, 4);
+  const meta = getSnapshotMeta();
 
   return (
     <ToolDetailClient
@@ -56,6 +67,7 @@ export default async function ToolDetailPage({ params }: ToolPageProps) {
       systemConfig={systemConfig}
       allTools={relatedTools}
       relatedTools={relatedTools}
+      dataVersion={meta.version}
     />
   );
 }
